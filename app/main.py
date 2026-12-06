@@ -5,9 +5,11 @@ Path Traversal, SQL Injection) strictly for demonstrating Wiz Code, Wiz Defend R
 Sensor, Google Cloud Model Armor, Google SecOps correlation, and CodeMender auto-remediation
 in an isolated sandbox environment. Do NOT deploy to production.
 """
+import ipaddress
 import json
 import logging
 import os
+import re
 import socket
 import sqlite3
 import subprocess
@@ -405,15 +407,25 @@ def chat(req: ChatRequest, request: Request):
     }
 
 
+HOSTNAME_REGEX = re.compile(
+    r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\.?$"
+)
+
+
+def is_valid_host(host: str) -> bool:
+    if not host or not isinstance(host, str) or len(host) > 253:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    return bool(HOSTNAME_REGEX.match(host))
+
+
 @app.post("/api/diagnostics/ping")
 def diagnostics_ping(req: PingRequest, request: Request):
-    """INTENTIONAL DEMO VULNERABILITY (CWE-78: OS Command Injection).
-
-    Used to demonstrate:
-      1. Wiz Code SAST/Code-to-Cloud detection
-      2. CodeMender autonomous verification & remediation PR
-      3. Wiz Defend Runtime Sensor live container threat detection
-    """
+    """Diagnostics ping endpoint."""
     client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown")
     logger.warning(
         "Diagnostics ping invoked",
@@ -426,28 +438,34 @@ def diagnostics_ping(req: PingRequest, request: Request):
             }
         },
     )
+    host = req.host.strip()
+    if not is_valid_host(host):
+        raise HTTPException(status_code=400, detail="Invalid host format")
     try:
-        # VULNERABLE: unsanitized user input passed directly to shell=True
         output = subprocess.check_output(
-            f"ping -c 1 {req.host}",
-            shell=True,
+            ["ping", "-c", "1", host],
             stderr=subprocess.STDOUT,
             text=True,
             timeout=8,
         )
-        return {"ok": True, "host": req.host, "output": output}
+        return {"ok": True, "host": host, "output": output}
     except subprocess.CalledProcessError as exc:
-        return {"ok": False, "host": req.host, "output": exc.output}
+        return {"ok": False, "host": host, "output": exc.output}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
 
 @app.get("/api/kb/document")
 def read_kb_document(name: str = "welcome.txt"):
-    """INTENTIONAL DEMO VULNERABILITY (CWE-22: Path Traversal)."""
-    # VULNERABLE: unsanitized path join allows reading arbitrary files via ../
-    target_path = os.path.join(str(KB_DIR), name)
-    if not os.path.exists(target_path):
+    """Read a knowledge base document."""
+    if not name or ".." in name or "/" in name or "\\" in name or "\0" in name:
+        raise HTTPException(status_code=404, detail="Document not found")
+    resolved_kb_dir = KB_DIR.resolve()
+    try:
+        target_path = (KB_DIR / name).resolve()
+    except (ValueError, OSError):
+        raise HTTPException(status_code=404, detail="Document not found")
+    if not target_path.is_relative_to(resolved_kb_dir) or not target_path.is_file():
         raise HTTPException(status_code=404, detail="Document not found")
     with open(target_path, "r", encoding="utf-8", errors="replace") as fh:
         return {"name": name, "content": fh.read(4096)}
@@ -455,12 +473,11 @@ def read_kb_document(name: str = "welcome.txt"):
 
 @app.get("/api/tickets/search")
 def search_tickets(q: str = ""):
-    """INTENTIONAL DEMO VULNERABILITY (CWE-89: SQL Injection)."""
+    """Search support tickets by subject."""
     cur = DB_CONN.cursor()
-    # VULNERABLE: direct string interpolation into SQL query
-    query = f"SELECT id, customer, subject, status, notes FROM tickets WHERE subject LIKE '%{q}%'"
+    query = "SELECT id, customer, subject, status, notes FROM tickets WHERE subject LIKE ?"
     try:
-        rows = cur.execute(query).fetchall()
+        rows = cur.execute(query, (f"%{q}%",)).fetchall()
     except sqlite3.Error as exc:
         raise HTTPException(status_code=400, detail=f"Database error: {exc}")
     return {
