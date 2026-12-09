@@ -455,12 +455,11 @@ def read_kb_document(name: str = "welcome.txt"):
 
 @app.get("/api/tickets/search")
 def search_tickets(q: str = ""):
-    """INTENTIONAL DEMO VULNERABILITY (CWE-89: SQL Injection)."""
+    """Search tickets by subject."""
     cur = DB_CONN.cursor()
-    # VULNERABLE: direct string interpolation into SQL query
-    query = f"SELECT id, customer, subject, status, notes FROM tickets WHERE subject LIKE '%{q}%'"
+    query = "SELECT id, customer, subject, status, notes FROM tickets WHERE subject LIKE ?"
     try:
-        rows = cur.execute(query).fetchall()
+        rows = cur.execute(query, (f"%{q}%",)).fetchall()
     except sqlite3.Error as exc:
         raise HTTPException(status_code=400, detail=f"Database error: {exc}")
     return {
