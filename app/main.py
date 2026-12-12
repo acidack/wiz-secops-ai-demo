@@ -5,9 +5,11 @@ Path Traversal, SQL Injection) strictly for demonstrating Wiz Code, Wiz Defend R
 Sensor, Google Cloud Model Armor, Google SecOps correlation, and CodeMender auto-remediation
 in an isolated sandbox environment. Do NOT deploy to production.
 """
+import ipaddress
 import json
 import logging
 import os
+import re
 import socket
 import sqlite3
 import subprocess
@@ -405,9 +407,26 @@ def chat(req: ChatRequest, request: Request):
     }
 
 
+HOSTNAME_REGEX = re.compile(
+    r"^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$"
+)
+
+
+def is_valid_host(host: str) -> bool:
+    """Validate that host is a valid IPv4/IPv6 address or hostname."""
+    if not host or len(host) > 253:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    return bool(HOSTNAME_REGEX.fullmatch(host))
+
+
 @app.post("/api/diagnostics/ping")
 def diagnostics_ping(req: PingRequest, request: Request):
-    """INTENTIONAL DEMO VULNERABILITY (CWE-78: OS Command Injection).
+    """Diagnostics ping endpoint.
 
     Used to demonstrate:
       1. Wiz Code SAST/Code-to-Cloud detection
@@ -426,11 +445,11 @@ def diagnostics_ping(req: PingRequest, request: Request):
             }
         },
     )
+    if not is_valid_host(req.host):
+        raise HTTPException(status_code=400, detail="Invalid host format")
     try:
-        # VULNERABLE: unsanitized user input passed directly to shell=True
         output = subprocess.check_output(
-            f"ping -c 1 {req.host}",
-            shell=True,
+            ["ping", "-c", "1", "--", req.host],
             stderr=subprocess.STDOUT,
             text=True,
             timeout=8,
@@ -444,23 +463,27 @@ def diagnostics_ping(req: PingRequest, request: Request):
 
 @app.get("/api/kb/document")
 def read_kb_document(name: str = "welcome.txt"):
-    """INTENTIONAL DEMO VULNERABILITY (CWE-22: Path Traversal)."""
-    # VULNERABLE: unsanitized path join allows reading arbitrary files via ../
-    target_path = os.path.join(str(KB_DIR), name)
-    if not os.path.exists(target_path):
+    """Knowledge base document retrieval endpoint."""
+    try:
+        kb_dir = os.path.realpath(str(KB_DIR))
+        target_path = os.path.realpath(os.path.join(kb_dir, name))
+    except (ValueError, OSError):
         raise HTTPException(status_code=404, detail="Document not found")
+
+    if not target_path.startswith(kb_dir + os.sep) or not os.path.isfile(target_path):
+        raise HTTPException(status_code=404, detail="Document not found")
+
     with open(target_path, "r", encoding="utf-8", errors="replace") as fh:
         return {"name": name, "content": fh.read(4096)}
 
 
 @app.get("/api/tickets/search")
 def search_tickets(q: str = ""):
-    """INTENTIONAL DEMO VULNERABILITY (CWE-89: SQL Injection)."""
+    """Knowledge base ticket search endpoint."""
     cur = DB_CONN.cursor()
-    # VULNERABLE: direct string interpolation into SQL query
-    query = f"SELECT id, customer, subject, status, notes FROM tickets WHERE subject LIKE '%{q}%'"
+    query = "SELECT id, customer, subject, status, notes FROM tickets WHERE subject LIKE ?"
     try:
-        rows = cur.execute(query).fetchall()
+        rows = cur.execute(query, (f"%{q}%",)).fetchall()
     except sqlite3.Error as exc:
         raise HTTPException(status_code=400, detail=f"Database error: {exc}")
     return {
