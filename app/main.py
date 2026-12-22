@@ -444,10 +444,15 @@ def diagnostics_ping(req: PingRequest, request: Request):
 
 @app.get("/api/kb/document")
 def read_kb_document(name: str = "welcome.txt"):
-    """INTENTIONAL DEMO VULNERABILITY (CWE-22: Path Traversal)."""
-    # VULNERABLE: unsanitized path join allows reading arbitrary files via ../
-    target_path = os.path.join(str(KB_DIR), name)
-    if not os.path.exists(target_path):
+    """Read a document from the knowledge base directory."""
+    resolved_kb_dir = KB_DIR.resolve()
+    try:
+        target_path = (resolved_kb_dir / name).resolve()
+        if not target_path.is_relative_to(resolved_kb_dir) or target_path == resolved_kb_dir:
+            raise HTTPException(status_code=400, detail="Invalid document path")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid document path")
+    if not target_path.is_file():
         raise HTTPException(status_code=404, detail="Document not found")
     with open(target_path, "r", encoding="utf-8", errors="replace") as fh:
         return {"name": name, "content": fh.read(4096)}
@@ -455,12 +460,11 @@ def read_kb_document(name: str = "welcome.txt"):
 
 @app.get("/api/tickets/search")
 def search_tickets(q: str = ""):
-    """INTENTIONAL DEMO VULNERABILITY (CWE-89: SQL Injection)."""
+    """Search tickets by subject."""
     cur = DB_CONN.cursor()
-    # VULNERABLE: direct string interpolation into SQL query
-    query = f"SELECT id, customer, subject, status, notes FROM tickets WHERE subject LIKE '%{q}%'"
+    query = "SELECT id, customer, subject, status, notes FROM tickets WHERE subject LIKE ?"
     try:
-        rows = cur.execute(query).fetchall()
+        rows = cur.execute(query, (f"%{q}%",)).fetchall()
     except sqlite3.Error as exc:
         raise HTTPException(status_code=400, detail=f"Database error: {exc}")
     return {
